@@ -12,6 +12,7 @@ import {
 	bifrostHeaders,
 	gatewayRootUrl,
 	mcpGatewayUrl,
+	requireReadyConfig,
 	virtualMcpUrl,
 } from "./config.ts";
 
@@ -96,10 +97,11 @@ export function createMcpRegistrar(
 	const registered: string[] = [];
 
 	async function register(registerServer: RegisterMcpServer): Promise<number> {
-		const headers = bifrostHeaders(config);
+		const ready = requireReadyConfig(config);
+		const headers = bifrostHeaders(ready);
 		let slugs: string[] = [];
 		try {
-			const response = await fetchImpl(`${gatewayRootUrl(config.url)}/api/mcp/virtual-mcps`, {
+			const response = await fetchImpl(`${gatewayRootUrl(ready.url)}/api/mcp/virtual-mcps`, {
 				headers,
 			});
 			if (response.ok) {
@@ -114,7 +116,7 @@ export function createMcpRegistrar(
 			for (const slug of slugs) {
 				const name = `hofund-${slug}`;
 				registerServer(name, {
-					url: virtualMcpUrl(config.url, slug),
+					url: virtualMcpUrl(ready.url, slug),
 					headers,
 					description: `Bifrost virtual MCP gateway (${slug})`,
 				});
@@ -124,7 +126,7 @@ export function createMcpRegistrar(
 		}
 
 		registerServer("hofund", {
-			url: mcpGatewayUrl(config.url),
+			url: mcpGatewayUrl(ready.url),
 			headers,
 			description: "Bifrost MCP gateway (whole-key union)",
 		});

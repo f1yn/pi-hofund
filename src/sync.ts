@@ -210,6 +210,11 @@ export function createSkillsSyncer(
 
 	async function sync(): Promise<SkillsSyncResult | undefined> {
 		if (!config.features.skills) return undefined;
+		if (!config.url) {
+			throw new Error(
+				"pi-hofund: no Bifrost URL configured (set hofund.url, BIFROST_URL, or --hofund-url, or run `/login bifrost`)",
+			);
+		}
 
 		const response = await fetchImpl(skillsZipUrl(config.url));
 		if (!response.ok) {
@@ -452,6 +457,11 @@ export function createPromptsSyncer(
 				"warning",
 			);
 			return undefined;
+		}
+		if (!config.url) {
+			throw new Error(
+				"pi-hofund: no Bifrost URL configured (set hofund.url, BIFROST_URL, or --hofund-url, or run `/login bifrost`)",
+			);
 		}
 
 		const response = await fetchImpl(promptRepoUrl(config.url, "prompts"), {

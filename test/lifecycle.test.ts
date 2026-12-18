@@ -186,6 +186,43 @@ describe("refreshModels lifecycle", function () {
 		expect(fetches).toBe(1);
 	});
 
+	it("does not coalesce onto an aborted in-flight refresh when superseded", async function () {
+		let fetches = 0;
+		let releaseFirst: (() => void) | undefined;
+		const firstStarted = new Promise<void>((resolve) => {
+			// Resolved once the first fetch is in flight.
+			releaseFirst = resolve;
+		});
+		const provider = createBifrostProvider(makeConfig(), {
+			fetch: async function (input, init) {
+				if (String(input).includes("?provider=")) {
+					return new Response(JSON.stringify({ data: [] }), { status: 200 });
+				}
+				fetches += 1;
+				if (fetches === 1) {
+					releaseFirst?.();
+					await new Promise<void>((_, reject) => {
+						init?.signal?.addEventListener("abort", () => reject(new Error("aborted")), {
+							once: true,
+						});
+					});
+				}
+				return catalogResponse();
+			},
+		});
+
+		const firstController = new AbortController();
+		const first = provider.refreshModels(makeContext({ signal: firstController.signal }).context);
+		await firstStarted;
+		firstController.abort();
+		const second = provider.refreshModels(makeContext().context);
+
+		await Promise.all([first, second]);
+
+		expect(fetches).toBe(2);
+		expect(provider.getModels()).toHaveLength(fixtureModelCount);
+	});
+
 	it("re-syncs on a later refresh once the TTL expires", async function () {
 		let fetches = 0;
 		const provider = createBifrostProvider(makeConfig(0.0001), {

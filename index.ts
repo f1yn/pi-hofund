@@ -7,6 +7,7 @@
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
+	DEFAULT_MODEL_TTL_MS,
 	type DiscoveryNotifier,
 	type HofundConfig,
 	createHofundConfig,
@@ -130,7 +131,7 @@ export default async function hofund(pi: ExtensionAPI): Promise<void> {
 		queued.push({ message, type });
 	};
 
-	let config: HofundConfig | undefined;
+	let config: HofundConfig;
 	let configError: Error | undefined;
 	try {
 		config = createHofundConfig({
@@ -141,22 +142,55 @@ export default async function hofund(pi: ExtensionAPI): Promise<void> {
 		});
 	} catch (error) {
 		configError = error instanceof Error ? error : new Error(String(error));
+		config = {
+			features: { models: true, mcp: false, skills: false, prompts: false },
+			modelTtlMs: DEFAULT_MODEL_TTL_MS,
+		};
 	}
 
 	const overrides = await loadUpstreamOverrides();
-	const controller = config ? createBifrostAbstract(config, pi, overrides, notify) : undefined;
-	controller?.registerProvider();
-	registerReloadCommand(pi, function () {
-		return controller;
-	});
+	let controller = createBifrostAbstract(config, pi, overrides, notify);
+	// Always register the provider at load time so `/login bifrost` stays
+	// reachable even when auth.json is empty or was wiped.
+	controller.registerProvider();
+
+	// Re-read on-disk settings/credential at command or session_start time so a
+	// `/login bifrost` performed in the current session takes effect on syncs
+	// without requiring a restart.
+	function resolveSyncController(): HofundController | undefined {
+		if (configError) return undefined;
+		try {
+			const current = createHofundConfig({
+				settings: readHofundSettings(),
+				env: process.env,
+				argv: process.argv.slice(2),
+				credential: readStoredCredential(),
+			});
+			if (!current.url || !current.virtualKey) return undefined;
+			if (current.url === config.url && current.virtualKey === config.virtualKey) {
+				return controller;
+			}
+			config = current;
+			controller.shutdown();
+			controller = createBifrostAbstract(current, pi, overrides, notify);
+			return controller;
+		} catch {
+			return undefined;
+		}
+	}
+
+	registerReloadCommand(pi, resolveSyncController);
 
 	pi.on("session_start", async function (_event, ctx) {
 		ui = ctx.ui;
 		for (const notice of queued.splice(0)) ctx.ui.notify(notice.message, notice.type);
 
-		if (!controller) {
+		const readyController = resolveSyncController();
+		if (!readyController) {
 			ctx.ui.notify(
-				`pi-hofund is not configured: ${configError?.message ?? "missing config"}`,
+				configError
+					? `pi-hofund is not configured: ${configError.message}`
+					: "pi-hofund is not configured: run `/login bifrost` to store your virtual key in auth.json.",
 				"error",
 			);
 			return;
@@ -166,19 +200,19 @@ export default async function hofund(pi: ExtensionAPI): Promise<void> {
 			refreshBifrostModels(ctx.modelRegistry, false).catch(function (error) {
 				ctx.ui.notify(`Bifrost model sync failed: ${describe(error)}`, "error");
 			}),
-			controller.syncMcp().catch(function (error) {
+			readyController.syncMcp().catch(function (error) {
 				ctx.ui.notify(`Bifrost MCP sync failed: ${describe(error)}`, "error");
 			}),
-			controller.syncSkills().catch(function (error) {
+			readyController.syncSkills().catch(function (error) {
 				ctx.ui.notify(`Bifrost skills sync failed: ${describe(error)}`, "error");
 			}),
-			controller.syncPrompts().catch(function (error) {
+			readyController.syncPrompts().catch(function (error) {
 				ctx.ui.notify(`Bifrost prompts sync failed: ${describe(error)}`, "error");
 			}),
 		]);
 	});
 
 	pi.on("session_shutdown", function () {
-		controller?.shutdown();
+		controller.shutdown();
 	});
 }

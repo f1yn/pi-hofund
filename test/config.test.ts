@@ -9,6 +9,7 @@ import {
 	flagFromArgv,
 	managementHeaders,
 	readHofundSettings,
+	requireReadyConfig,
 	writeHofundSettings,
 } from "../src/config.ts";
 
@@ -44,13 +45,12 @@ describe("createHofundConfig", function () {
 		expect(fromCredential.url).toBe("https://cred.test/openai/v1");
 		expect(fromCredential.virtualKey).toBe("vk-cred");
 
-		expect(function () {
-			createHofundConfig({
-				settings: { url: "https://host" },
-				env: { BIFROST_VIRTUAL_KEY: "env-vk" },
-				argv: [],
-			});
-		}).toThrow(/virtual key/);
+		const fromEnvOnly = createHofundConfig({
+			settings: { url: "https://host" },
+			env: { BIFROST_VIRTUAL_KEY: "env-vk" },
+			argv: [],
+		});
+		expect(fromEnvOnly.virtualKey).toBeUndefined();
 	});
 
 	it("normalizes the skills zip path prefix", function () {
@@ -104,13 +104,19 @@ describe("createHofundConfig", function () {
 		expect(overridden.modelTtlMs).toBe(30 * 60 * 1000);
 	});
 
-	it("throws when the URL or virtual key is missing, or the TTL is invalid", function () {
+	it("allows missing URL or virtual key at load time and enforces them in requireReadyConfig, while throwing on invalid TTL", function () {
+		const missingUrl = createHofundConfig({ settings: { virtualKey: "vk" }, env: {}, argv: [] });
+		expect(missingUrl.url).toBeUndefined();
 		expect(function () {
-			createHofundConfig({ settings: { virtualKey: "vk" }, env: {}, argv: [] });
+			requireReadyConfig(missingUrl);
 		}).toThrow(/Bifrost URL/);
+
+		const missingKey = createHofundConfig({ settings: { url: "https://host" }, env: {}, argv: [] });
+		expect(missingKey.virtualKey).toBeUndefined();
 		expect(function () {
-			createHofundConfig({ settings: { url: "https://host" }, env: {}, argv: [] });
+			requireReadyConfig(missingKey);
 		}).toThrow(/virtual key/);
+
 		expect(function () {
 			createHofundConfig({
 				settings: { url: "https://host", virtualKey: "vk", modelTtlMinutes: 0 },

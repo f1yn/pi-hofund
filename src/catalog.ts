@@ -8,7 +8,13 @@
  * nowhere, the conservative default below is used and nothing is guessed.
  */
 import type { ThinkingLevelMap } from "@earendil-works/pi-ai";
-import { bifrostHeaders, type HofundConfig, richCatalogUrl } from "./config.ts";
+import {
+	bifrostHeaders,
+	type HofundConfig,
+	type ReadyHofundConfig,
+	requireReadyConfig,
+	richCatalogUrl,
+} from "./config.ts";
 
 // Conservative fallbacks used only when Bifrost reports no limit.
 const DEFAULT_CONTEXT_WINDOW = 128_000;
@@ -430,7 +436,7 @@ function completeFromUpstream(
 // here is non-fatal: the aggregate entry stays authoritative and the next
 // refresh retries.
 async function fetchUpstreamEcho(
-	config: HofundConfig,
+	config: ReadyHofundConfig,
 	provider: string,
 	fetchImpl: typeof fetch,
 	signal?: AbortSignal,
@@ -480,9 +486,10 @@ export async function fetchCatalog(
 	config: HofundConfig,
 	options: FetchCatalogOptions = {},
 ): Promise<BifrostProviderModel[]> {
+	const ready = requireReadyConfig(config);
 	const fetchImpl = options.fetch ?? globalThis.fetch;
-	const response = await fetchImpl(`${richCatalogUrl(config.url)}/models`, {
-		headers: bifrostHeaders(config),
+	const response = await fetchImpl(`${richCatalogUrl(ready.url)}/models`, {
+		headers: bifrostHeaders(ready),
 		signal: options.signal,
 	});
 
@@ -514,7 +521,7 @@ export async function fetchCatalog(
 	const echoes = await Promise.allSettled(
 		providersNeedingEcho(entries).map(async (provider) => ({
 			provider,
-			models: await fetchUpstreamEcho(config, provider, fetchImpl, options.signal),
+			models: await fetchUpstreamEcho(ready, provider, fetchImpl, options.signal),
 		})),
 	);
 	for (const result of echoes) {

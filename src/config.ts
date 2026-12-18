@@ -31,14 +31,14 @@ export interface HofundFeatures {
 	prompts: boolean;
 }
 
-/** Fully resolved runtime configuration. */
+/** Resolved runtime configuration (URL and virtual key may be absent until `/login bifrost`). */
 export interface HofundConfig {
-	/** Normalized OpenAI-compatible Bifrost mount (`…/openai/v1`). */
-	url: string;
+	/** Normalized OpenAI-compatible Bifrost mount (`…/openai/v1`), when configured. */
+	url?: string;
 	/** Optional API/auth key; the virtual key is separate. */
 	apiKey?: string;
-	/** Bifrost virtual key resolved from the credential store. */
-	virtualKey: string;
+	/** Bifrost virtual key resolved from the credential store, when configured. */
+	virtualKey?: string;
 	/** Management API key, when a management surface is enabled. */
 	managementKey?: string;
 	/** Feature toggles. */
@@ -47,6 +47,14 @@ export interface HofundConfig {
 	modelTtlMs: number;
 	/** Restrict skills sync to this path inside the upstream zip, e.g. "pi". */
 	zipPathPrefix?: string;
+}
+
+/** Configuration guaranteed to carry both a Bifrost URL and a virtual key. */
+export interface ReadyHofundConfig extends HofundConfig {
+	/** Normalized OpenAI-compatible Bifrost mount (`…/openai/v1`). */
+	url: string;
+	/** Bifrost virtual key resolved from the credential store. */
+	virtualKey: string;
 }
 
 /** The `hofund` key shape in settings.json. */
@@ -139,15 +147,18 @@ export function flagFromArgv(
 }
 
 /**
- * Resolve settings, environment, argv, and the stored credential into one
- * validated configuration.
+ * Resolve settings, environment, argv, and the stored credential into a
+ * configuration object.
  *
  * @param input - Optional source overrides; all default to live process state.
- * @returns The fully resolved {@link HofundConfig}.
- * @throws When no Bifrost URL or virtual key can be resolved, or the TTL is invalid.
+ * @returns The resolved {@link HofundConfig} (URL and virtual key may be `undefined`
+ * until configured via `/login bifrost`).
+ * @throws When a provided URL is malformed or the TTL is invalid.
  * @remarks
  * The virtual key is read from the credential store (or the settings/flag
- * fallback) and is never read from the environment.
+ * fallback) and is never read from the environment. Missing credentials are
+ * intentionally tolerated at load time so the provider can still be registered
+ * and `/login bifrost` remains reachable.
  */
 export function createHofundConfig(input: ConfigInput = {}): HofundConfig {
 	const settings = input.settings ?? {};
@@ -160,11 +171,6 @@ export function createHofundConfig(input: ConfigInput = {}): HofundConfig {
 		flagFromArgv("hofund-url", argv) ??
 		nonEmpty(env.BIFROST_URL) ??
 		nonEmpty(settings.url);
-	if (!rawUrl) {
-		throw new Error(
-			"pi-hofund: no Bifrost URL configured (set hofund.url, BIFROST_URL, or --hofund-url)",
-		);
-	}
 
 	// The virtual key comes from Pi's credential store (auth.json) after
 	// `/login bifrost`. It is intentionally NOT read from the environment or
@@ -174,11 +180,6 @@ export function createHofundConfig(input: ConfigInput = {}): HofundConfig {
 		nonEmpty(input.credential?.env?.BIFROST_VIRTUAL_KEY) ??
 		nonEmpty(settings.virtualKey) ??
 		flagFromArgv("hofund-virtual-key", argv);
-	if (!virtualKey) {
-		throw new Error(
-			"pi-hofund: no virtual key found (run `/login bifrost` to store it in auth.json)",
-		);
-	}
 
 	const ttlMinutes = settings.modelTtlMinutes;
 	if (ttlMinutes !== undefined && (!Number.isFinite(ttlMinutes) || ttlMinutes <= 0)) {
@@ -186,7 +187,7 @@ export function createHofundConfig(input: ConfigInput = {}): HofundConfig {
 	}
 
 	return {
-		url: normalizeBifrostUrl(rawUrl),
+		url: rawUrl ? normalizeBifrostUrl(rawUrl) : undefined,
 		apiKey: resolve3(
 			flagFromArgv("hofund-api-key", argv),
 			nonEmpty(env.BIFROST_API_KEY),
@@ -206,15 +207,42 @@ export function createHofundConfig(input: ConfigInput = {}): HofundConfig {
 }
 
 /**
+ * Assert that a configuration has both a Bifrost URL and a virtual key.
+ *
+ * @param config - Configuration to validate.
+ * @returns The narrowed {@link ReadyHofundConfig}.
+ * @throws When the Bifrost URL or virtual key is missing.
+ */
+export function requireReadyConfig(config: HofundConfig): ReadyHofundConfig {
+	if (!config.url) {
+		throw new Error(
+			"pi-hofund: no Bifrost URL configured (set hofund.url, BIFROST_URL, or --hofund-url, or run `/login bifrost`)",
+		);
+	}
+	if (!config.virtualKey) {
+		throw new Error(
+			"pi-hofund: no virtual key found (run `/login bifrost` to store it in auth.json)",
+		);
+	}
+	return config as ReadyHofundConfig;
+}
+
+/**
  * Build the headers for the inference and MCP data plane.
  *
  * @param config - Resolved configuration.
  * @returns The `x-bf-vk` and `Authorization` headers.
+ * @throws When no virtual key is configured.
  * @remarks
  * The placeholder Bearer keeps Pi from injecting a foreign default
  * Authorization; the virtual key is carried in `x-bf-vk`.
  */
 export function bifrostHeaders(config: HofundConfig): Record<string, string> {
+	if (!config.virtualKey) {
+		throw new Error(
+			"pi-hofund: no virtual key found (run `/login bifrost` to store it in auth.json)",
+		);
+	}
 	return {
 		"x-bf-vk": config.virtualKey,
 		Authorization: `Bearer ${config.apiKey ?? "pi-hofund-keyless"}`,

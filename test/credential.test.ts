@@ -1,7 +1,9 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it } from "vitest";
+import hofund from "../index.ts";
 import { createHofundConfig, readStoredCredential, writeStoredCredential } from "../src/config.ts";
 import { createBifrostProvider } from "../src/provider.ts";
 
@@ -141,5 +143,52 @@ describe("provider login persistence", function () {
 		const credential = await provider.auth?.apiKey?.login?.(interaction);
 		expect(credential?.env?.BIFROST_VIRTUAL_KEY).toBe("sk-bf-entered");
 		expect(readStoredCredential(dir)?.env?.BIFROST_URL).toBe("https://ai.example.test/openai/v1");
+	});
+
+	it("registers the provider even when auth.json is absent so /login bifrost remains reachable", async function () {
+		const dir = tempDir();
+		const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+		process.env.PI_CODING_AGENT_DIR = dir;
+		try {
+			const registered: Array<{
+				id?: string;
+				auth?: { apiKey?: { login?: unknown; resolve?: Function } };
+			}> = [];
+			const pi = {
+				registerFlag: function () {},
+				registerCommand: function () {},
+				registerProvider: function (provider: (typeof registered)[number]) {
+					registered.push(provider);
+				},
+				on: function () {},
+			} as unknown as ExtensionAPI;
+
+			await hofund(pi);
+
+			expect(registered).toHaveLength(1);
+			expect(registered[0]?.id).toBe("bifrost");
+			expect(registered[0]?.auth?.apiKey?.login).toBeTypeOf("function");
+
+			const unresolved = await registered[0]?.auth?.apiKey?.resolve?.({
+				credential: undefined,
+			});
+			expect(unresolved).toBeUndefined();
+
+			const resolved = await registered[0]?.auth?.apiKey?.resolve?.({
+				credential: hofundCredential,
+			});
+			expect(resolved).toMatchObject({
+				auth: {
+					baseUrl: "https://ai.example.test/openai/v1",
+					headers: { "x-bf-vk": "sk-bf-test" },
+				},
+			});
+		} finally {
+			if (previousAgentDir === undefined) {
+				delete process.env.PI_CODING_AGENT_DIR;
+			} else {
+				process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+			}
+		}
 	});
 });

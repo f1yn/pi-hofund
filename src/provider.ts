@@ -24,6 +24,7 @@ import { BIFROST_PROVIDER_ID } from "./models.ts";
 import {
 	type DiscoveryNotifier,
 	type HofundConfig,
+	type ReadyHofundConfig,
 	bifrostHeaders,
 	normalizeBifrostUrl,
 	writeStoredCredential,
@@ -77,17 +78,13 @@ function runtimeModels(
 function credentialConfig(
 	credential: ApiKeyCredential | undefined,
 	ambient: HofundConfig,
-): HofundConfig | undefined {
+): ReadyHofundConfig | undefined {
 	const credentialUrl = nonEmpty(credential?.env?.BIFROST_URL);
 	const credentialVirtualKey = nonEmpty(credential?.env?.BIFROST_VIRTUAL_KEY);
-	if (credentialUrl) {
-		return {
-			...ambient,
-			url: normalizeBifrostUrl(credentialUrl),
-			virtualKey: credentialVirtualKey ?? ambient.virtualKey,
-		};
-	}
-	return ambient.virtualKey ? ambient : undefined;
+	const url = credentialUrl ? normalizeBifrostUrl(credentialUrl) : ambient.url;
+	const virtualKey = credentialVirtualKey ?? ambient.virtualKey;
+	if (!url || !virtualKey) return undefined;
+	return { ...ambient, url, virtualKey };
 }
 
 // Wrap the openai-completions API so overrides see outgoing/incoming traffic.
@@ -171,7 +168,7 @@ export function createBifrostProvider(
 	const api = wrapApi(openAICompletionsApi(), dispatch);
 
 	let lastFetchAt: number | undefined;
-	let inFlight: Promise<void> | undefined;
+	let inFlight: { promise: Promise<void>; signal: AbortSignal } | undefined;
 
 	async function refreshModels(context: RefreshModelsContext): Promise<void> {
 		// 1. Offline-safe restore of the persisted catalog first.
@@ -193,10 +190,12 @@ export function createBifrostProvider(
 		) {
 			return;
 		}
-		// 3. Coalesce concurrent refreshes into one network call.
-		if (inFlight) return inFlight;
+		// 3. Coalesce concurrent refreshes only while the active request has not been
+		// superseded/aborted by a newer host refresh generation.
+		if (inFlight && !inFlight.signal.aborted) return inFlight.promise;
 
-		inFlight = (async function fetchAndPublish(): Promise<void> {
+		const currentSignal = context.signal;
+		const promise = (async function fetchAndPublish(): Promise<void> {
 			try {
 				const credential = context.credential?.type === "api_key" ? context.credential : undefined;
 				const effective = credentialConfig(credential, config);
@@ -212,13 +211,16 @@ export function createBifrostProvider(
 				lastFetchAt = Date.now();
 			} catch (error) {
 				// Retain the previous catalog on failure; a later refresh retries.
-				options.notify?.(`Bifrost catalog refresh failed: ${message(error)}`, "warning");
+				if (!currentSignal.aborted) {
+					options.notify?.(`Bifrost catalog refresh failed: ${message(error)}`, "warning");
+				}
 			} finally {
-				inFlight = undefined;
+				if (inFlight?.signal === currentSignal) inFlight = undefined;
 			}
 		})();
 
-		await inFlight;
+		inFlight = { promise, signal: currentSignal };
+		await promise;
 	}
 
 	const base = createProvider({
@@ -262,6 +264,8 @@ export function createBifrostProvider(
 							message: `pi-hofund could not write auth.json: ${message(error)}`,
 						});
 					}
+					// Force the next refreshModels call to fetch from the new credential.
+					lastFetchAt = undefined;
 					return credential;
 				},
 				async resolve({ credential }) {
@@ -281,5 +285,14 @@ export function createBifrostProvider(
 		},
 	});
 
-	return { ...base, refreshModels };
+	return {
+		...base,
+		getModels: function () {
+			return [...catalog];
+		},
+		getAllModels: function () {
+			return [...catalog];
+		},
+		refreshModels,
+	};
 }
